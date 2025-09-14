@@ -1,0 +1,882 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Admin Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.5.4/socket.io.min.js"></script>
+  <style>
+    .chatbot-window { width: 100%; max-width: 360px; z-index: 1000; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1); }
+    .messages, .live-feed, .past-chats { min-height: 300px; max-height: 500px; overflow-y: auto; scroll-behavior: smooth; }
+    .timestamp { font-size: 0.65rem; color: #6b7280; margin-top: 2px; }
+    .messages::-webkit-scrollbar, .live-feed::-webkit-scrollbar, .past-chats::-webkit-scrollbar { width: 6px; }
+    .messages::-webkit-scrollbar-track, .live-feed::-webkit-scrollbar-track, .past-chats::-webkit-scrollbar-track { background: #f1f1f1; }
+    .messages::-webkit-scrollbar-thumb, .live-feed::-webkit-scrollbar-thumb, .past-chats::-webkit-scrollbar-thumb { background-color: #bfdbfe; border-radius: 3px; }
+    .admin-message { background-color: #d1fae5; }
+    .system-message { background-color: #fefcbf; }
+    .new-user { background-color: #fefcbf; animation: pulse 2s ease-in-out 3; }
+    @keyframes pulse { 0%, 100% { background-color: #fefcbf; } 50% { background-color: #fef9c3; } }
+    .notification { display: none; position: fixed; top: 20px; right: 20px; background: #fefcbf; padding: 10px 20px; border-radius: 5px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1); z-index: 2000; animation: fadeIn 0.3s ease-in; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+    @media (max-width: 1024px) { .chatbot-window { max-width: 100%; } }
+  </style>
+</head>
+<body class="bg-gray-100 min-h-screen flex items-center justify-center">
+  <div id="notification" class="notification text-sm"></div>
+  <audio id="notification-sound" src="https://assets.mixkit.co/active_storage/sfx/2568/2568-preview.mp3"></audio>
+
+  <div id="login" class="bg-white rounded-lg shadow-xl p-6 w-full max-w-sm">
+    <h2 class="text-blue-600 text-xl font-bold mb-4">Admin Login</h2>
+    <input id="username" type="text" placeholder="Username" class="w-full p-2 border rounded-lg mb-4 focus:outline-none focus:ring-2 focus:ring-blue-500"/>
+    <input id="password" type="password" placeholder="Password" class="w-full p-2 border rounded-lg mb-4 focus:outline-none focus:ring-2 focus:ring-blue-500"/>
+    <label class="flex items-center mb-4">
+      <input id="keepLoggedIn" type="checkbox" class="mr-2"/>
+      <span class="text-sm text-gray-600">Keep me logged in</span>
+    </label>
+    <button onclick="login()" class="w-full bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 focus:outline-none">Login</button>
+  </div>
+
+  <div id="dashboard" class="hidden bg-white rounded-lg shadow-xl p-6 w-full max-w-7xl">
+    <div class="flex items-center justify-between mb-6">
+      <h2 class="text-blue-600 text-2xl font-bold">Admin Dashboard</h2>
+      <button id="logout-btn" class="bg-red-600 text-white px-4 py-2 rounded-lg hover:bg-red-700 focus:outline-none">Logout</button>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-6">
+      <!-- Active Users -->
+      <div class="p-4 bg-gray-50 border rounded-lg">
+        <h3 class="text-blue-600 font-bold mb-2 text-lg">Active Users</h3>
+        <ul id="userList" class="space-y-2 text-sm max-h-96 overflow-y-auto"></ul>
+      </div>
+
+      <!-- Chat Window -->
+      <div id="chatbot-window" class="chatbot-window bg-white border rounded-lg flex flex-col">
+        <div id="chatbot-header" class="bg-blue-600 text-white p-4 rounded-t-lg flex items-center justify-between">
+          <span class="text-base font-bold">Chat with <span id="currentUserId">User</span></span>
+          <button id="closeChat-btn" class="text-white text-xl hover:text-gray-200 focus:outline-none">Close</button>
+        </div>
+        <div id="messages" class="messages flex-1 p-4 bg-gray-50 space-y-4"></div>
+        <div class="p-4 bg-white border-t">
+          <form id="chat-form" class="flex space-x-2">
+            <input id="adminInput" type="text" placeholder="Type your message..." class="flex-1 p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm" autocomplete="off" />
+            <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 focus:outline-none">Send</button>
+          </form>
+          <div class="mt-2 flex space-x-2">
+            <button id="takeover-btn" class="text-sm text-blue-600 underline hover:text-blue-800 focus:outline-none">Take Over Chat</button>
+            <button id="end-btn" onclick="endChat()" class="text-sm text-red-600 underline hover:text-red-800 focus:outline-none">End Chat</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Chat Feed -->
+      <div class="p-4 bg-gray-50 border rounded-lg">
+        <h3 class="text-blue-600 font-bold mb-2 text-lg">Live Chat Feed</h3>
+        <div id="liveFeed" class="live-feed p-2 bg-white space-y-4 rounded-lg text-sm max-h-96 overflow-y-auto"></div>
+      </div>
+
+      <!-- Chat History -->
+      <div class="p-4 bg-gray-50 border rounded-lg">
+        <h3 class="text-blue-600 font-bold mb-2 text-lg">Chat History</h3>
+        <div id="historyDiv" class="space-y-2 text-sm max-h-96 overflow-y-auto"></div>
+      </div>
+
+      <!-- Past Chats -->
+      <div class="p-4 bg-gray-50 border rounded-lg">
+        <h3 class="text-blue-600 font-bold mb-2 text-lg">Past Chats</h3>
+        <div class="flex flex-col space-y-4">
+          <div>
+            <h4 class="text-sm mb-2 font-semibold">Users</h4>
+            <ul id="pastChatUsers" class="space-y-1 text-sm max-h-48 overflow-y-auto"></ul>
+          </div>
+          <div>
+            <h4 class="text-sm mb-2 font-semibold">Chat History</h4>
+            <div id="pastChatHistory" class="past-chats p-4 bg-gray-50 space-y-4 rounded-lg border max-h-48 overflow-y-auto"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Chatbot Window Position -->
+      <div class="p-4 bg-gray-50 border rounded-lg">
+        <h3 class="text-blue-600 font-bold mb-2 text-lg">Chatbot Window Position</h3>
+        <form id="position-form" class="flex flex-col space-y-2">
+          <select id="positionSelect" class="p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm">
+            <option value="bottom-right">Bottom Right</option>
+            <option value="bottom-left">Bottom Left</option>
+            <option value="top-right">Top Right</option>
+            <option value="top-left">Top Left</option>
+          </select>
+          <input id="positionX" type="text" placeholder="X offset (e.g., 20px)" class="p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm" />
+          <input id="positionY" type="text" placeholder="Y offset (e.g., 90px)" class="p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm" />
+          <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 focus:outline-none">Set Position</button>
+        </form>
+        <p id="currentPosition" class="text-sm text-gray-600 mt-2">Current: Bottom Right</p>
+      </div>
+
+      <!-- Chatbot Toggle Position -->
+      <div class="p-4 bg-gray-50 border rounded-lg">
+        <h3 class="text-blue-600 font-bold mb-2 text-lg">Chatbot Toggle Position</h3>
+        <form id="toggle-position-form" class="flex flex-col space-y-2">
+          <select id="togglePositionSelect" class="p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm">
+            <option value="bottom-right">Bottom Right</option>
+            <option value="bottom-left">Bottom Left</option>
+            <option value="top-right">Top Right</option>
+            <option value="top-left">Top Left</option>
+          </select>
+          <input id="togglePositionX" type="text" placeholder="X offset (e.g., 20px)" class="p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm" />
+          <input id="togglePositionY" type="text" placeholder="Y offset (e.g., 20px)" class="p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm" />
+          <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 focus:outline-none">Set Toggle Position</button>
+        </form>
+        <p id="currentTogglePosition" class="text-sm text-gray-600 mt-2">Current: Bottom Right</p>
+      </div>
+
+      <!-- Welcome Message -->
+      <div class="p-4 bg-gray-50 border rounded-lg">
+        <h3 class="text-blue-600 font-bold mb-2 text-lg">Welcome Message</h3>
+        <form id="welcome-message-form" class="flex flex-col space-y-2">
+          <textarea id="welcomeMessage" placeholder="Enter welcome message" class="p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm"></textarea>
+          <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 focus:outline-none">Update Welcome Message</button>
+        </form>
+        <p id="welcome-status" class="text-sm text-gray-600 mt-2"></p>
+      </div>
+
+      <!-- FAQ Management for AI Training -->
+      <div class="p-4 bg-gray-50 border rounded-lg">
+        <h3 class="text-blue-600 font-bold mb-2 text-lg">Manage FAQs for AI Training</h3>
+        <form id="faq-form" class="flex flex-col space-y-2">
+          <input id="faqQuestion" type="text" placeholder="Enter FAQ question" class="p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm" />
+          <textarea id="faqAnswer" placeholder="Enter FAQ answer" class="p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm"></textarea>
+          <input id="faqId" type="hidden" />
+          <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 focus:outline-none">Add/Update FAQ</button>
+        </form>
+        <div id="faq-list" class="mt-4 space-y-2 max-h-48 overflow-y-auto"></div>
+        <p id="faq-status" class="text-sm text-gray-600 mt-2"></p>
+      </div>
+
+      <!-- Email Notification Settings -->
+      <div class="p-4 bg-gray-50 border rounded-lg">
+        <h3 class="text-blue-600 font-bold mb-2 text-lg">Email Notifications</h3>
+        <form id="email-form" class="flex flex-col space-y-2">
+          <input id="adminEmail" type="email" placeholder="Enter admin email" class="p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 text-sm" />
+          <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 focus:outline-none">Update Email</button>
+        </form>
+        <p id="email-status" class="text-sm text-gray-600 mt-2"></p>
+      </div>
+
+      <!-- FAQ Source Management -->
+      <div class="p-4 bg-gray-50 border rounded-lg">
+        <h3 class="text-blue-600 font-bold mb-2 text-lg">Manage FAQ Sources for AI Training</h3>
+        <form id="faq-upload-form" class="flex flex-col space-y-2">
+          <input type="file" id="pdfFile" accept=".pdf" class="p-2 border rounded-lg text-sm" />
+          <input type="text" id="faqUrl" placeholder="Enter URL for FAQ generation" class="p-2 border rounded-lg text-sm" />
+          <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 focus:outline-none">Add FAQ Source</button>
+        </form>
+        <div id="source-list" class="mt-4 space-y-2 max-h-48 overflow-y-auto">
+          <p class="text-sm text-gray-500">No FAQ sources uploaded yet.</p>
+        </div>
+        <p id="upload-status" class="text-sm text-gray-600 mt-2"></p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const socket = io('http://localhost:3000', { timeout: 10000 });
+    const loginDiv = document.getElementById('login');
+    const dashboard = document.getElementById('dashboard');
+    const chatForm = document.getElementById('chat-form');
+    const adminInput = document.getElementById('adminInput');
+    const messages = document.getElementById('messages');
+    const userList = document.getElementById('userList');
+    const liveFeed = document.getElementById('liveFeed');
+    const historyDiv = document.getElementById('historyDiv');
+    const pastChatUsers = document.getElementById('pastChatUsers');
+    const pastChatHistory = document.getElementById('pastChatHistory');
+    const takeoverBtn = document.getElementById('takeover-btn');
+    const notification = document.getElementById('notification');
+    const notificationSound = document.getElementById('notification-sound');
+    const positionForm = document.getElementById('position-form');
+    const positionSelect = document.getElementById('positionSelect');
+    const positionX = document.getElementById('positionX');
+    const positionY = document.getElementById('positionY');
+    const togglePositionForm = document.getElementById('toggle-position-form');
+    const togglePositionSelect = document.getElementById('togglePositionSelect');
+    const togglePositionX = document.getElementById('togglePositionX');
+    const togglePositionY = document.getElementById('togglePositionY');
+    const currentPosition = document.getElementById('currentPosition');
+    const currentTogglePosition = document.getElementById('currentTogglePosition');
+    const faqUploadForm = document.getElementById('faq-upload-form');
+    const welcomeMessageForm = document.getElementById('welcome-message-form');
+    const faqForm = document.getElementById('faq-form');
+    const emailForm = document.getElementById('email-form');
+    const uploadStatus = document.getElementById('upload-status');
+    const welcomeStatus = document.getElementById('welcome-status');
+    const faqStatus = document.getElementById('faq-status');
+    const emailStatus = document.getElementById('email-status');
+    const sourceList = document.getElementById('source-list');
+    let currentUserId = null;
+
+    // Show notification
+    function showNotification(message) {
+      notification.textContent = message;
+      notification.style.display = 'block';
+      notificationSound.play().catch(error => console.error('Audio play error:', error));
+      setTimeout(() => notification.style.display = 'none', 3000);
+    }
+
+    // End chat
+    function endChat() {
+      if (!currentUserId) {
+        showNotification('Please select a user first.');
+        return;
+      }
+      socket.emit('end_chat', { userId: currentUserId });
+      showNotification(`Chat ended for user ${currentUserId}`);
+      currentUserId = null;
+      messages.innerHTML = '';
+      document.getElementById('currentUserId').textContent = 'User';
+    }
+
+    // Login
+    async function login() {
+      const username = document.getElementById('username').value;
+      const password = document.getElementById('password').value;
+      const keepLoggedIn = document.getElementById('keepLoggedIn').checked;
+      try {
+        const response = await fetch('/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password })
+        });
+        const data = await response.json();
+        if (data.status === 'success') {
+          if (keepLoggedIn) localStorage.setItem('adminToken', data.token);
+          loginDiv.classList.add('hidden');
+          dashboard.classList.remove('hidden');
+          socket.emit('register_admin');
+          await loadPastChats();
+          await loadFAQs();
+          await loadSources();
+          await loadWelcomeMessage();
+          await loadAdminEmail();
+          showNotification('Login successful.');
+        } else {
+          showNotification('Invalid credentials. Use username: admin, password: admin123');
+        }
+      } catch (error) {
+        console.error('Login error:', error);
+        showNotification('Failed to login. Check network or server.');
+      }
+    }
+
+    // Load FAQs
+    async function loadFAQs() {
+      try {
+        const response = await fetch('http://localhost:3000/faqs');
+        if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
+        const faqs = await response.json();
+        faqList.innerHTML = '';
+        if (faqs.length === 0) {
+          faqList.innerHTML = '<p class="text-sm text-gray-500">No FAQs available.</p>';
+          return;
+        }
+        faqs.forEach(faq => {
+          const faqEl = document.createElement('div');
+          faqEl.className = 'bg-white p-2 rounded-lg shadow-sm flex justify-between items-center';
+          faqEl.innerHTML = `
+            <div>
+              <p class="text-sm font-semibold text-blue-600">${faq.question}</p>
+              <p class="text-sm text-gray-600">${faq.answer}</p>
+            </div>
+            <div class="flex space-x-2">
+              <button onclick="editFAQ('${faq.id}', '${faq.question.replace(/'/g, "\\'")}', '${faq.answer.replace(/'/g, "\\'")}')" class="text-sm text-blue-600 hover:text-blue-800">Edit</button>
+              <button onclick="deleteFAQ('${faq.id}')" class="text-sm text-red-600 hover:text-red-800">Delete</button>
+            </div>
+          `;
+          faqList.appendChild(faqEl);
+        });
+      } catch (error) {
+        console.error('Error loading FAQs:', error);
+        faqList.innerHTML = '<p class="text-sm text-gray-500">Error loading FAQs.</p>';
+      }
+    }
+
+    // Load FAQ sources
+    async function loadSources() {
+      try {
+        const response = await fetch('http://localhost:3000/faq-sources');
+        if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
+        const sources = await response.json();
+        sourceList.innerHTML = '';
+        if (sources.length === 0) {
+          sourceList.innerHTML = '<p class="text-sm text-gray-500">No FAQ sources uploaded yet.</p>';
+          return;
+        }
+        sources.forEach(source => {
+          const sourceEl = document.createElement('div');
+          sourceEl.className = 'bg-white p-2 rounded-lg shadow-sm flex justify-between items-center';
+          sourceEl.innerHTML = `
+            <div>
+              <p class="text-sm font-semibold text-blue-600">${source.type === 'pdf' ? 'PDF: ' + source.name : 'URL: ' + source.url}</p>
+              <p class="text-sm text-gray-600">Added: ${new Date(source.added).toLocaleDateString()}</p>
+            </div>
+            <button onclick="deleteSource('${source.id}')" class="text-sm text-red-600 hover:text-red-800">Delete</button>
+          `;
+          sourceList.appendChild(sourceEl);
+        });
+      } catch (error) {
+        console.error('Error loading FAQ sources:', error);
+        sourceList.innerHTML = '<p class="text-sm text-gray-500">Error loading FAQ sources.</p>';
+      }
+    }
+
+    // Edit FAQ
+    function editFAQ(id, question, answer) {
+      document.getElementById('faqId').value = id;
+      document.getElementById('faqQuestion').value = question;
+      document.getElementById('faqAnswer').value = answer;
+      faqStatus.textContent = 'Editing FAQ...';
+    }
+
+    // Delete FAQ
+    async function deleteFAQ(id) {
+      try {
+        const response = await fetch('/delete-faq', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id })
+        });
+        const data = await response.json();
+        if (data.status === 'success') {
+          showNotification('FAQ deleted successfully.');
+          faqStatus.textContent = 'FAQ deleted.';
+          loadFAQs();
+        } else {
+          showNotification('Failed to delete FAQ: ' + data.message);
+          faqStatus.textContent = 'Failed to delete FAQ.';
+        }
+      } catch (error) {
+        console.error('Error deleting FAQ:', error);
+        showNotification('Failed to delete FAQ.');
+        faqStatus.textContent = 'Failed to delete FAQ.';
+      }
+    }
+
+    // Delete FAQ source
+    async function deleteSource(id) {
+      try {
+        const response = await fetch('/delete-faq-source', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id })
+        });
+        const data = await response.json();
+        if (data.status === 'success') {
+          showNotification('FAQ source deleted successfully.');
+          uploadStatus.textContent = 'FAQ source deleted.';
+          loadSources();
+        } else {
+          showNotification('Failed to delete FAQ source: ' + data.message);
+          uploadStatus.textContent = 'Failed to delete FAQ source.';
+        }
+      } catch (error) {
+        console.error('Error deleting FAQ source:', error);
+        showNotification('Failed to delete FAQ source.');
+        uploadStatus.textContent = 'Failed to delete FAQ source.';
+      }
+    }
+
+    // Load welcome message
+    async function loadWelcomeMessage() {
+      try {
+        const response = await fetch('http://localhost:3000/welcome-message');
+        if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
+        const data = await response.json();
+        document.getElementById('welcomeMessage').value = data.message || '';
+        welcomeStatus.textContent = 'Welcome message loaded.';
+      } catch (error) {
+        console.error('Error loading welcome message:', error);
+        welcomeStatus.textContent = 'Failed to load welcome message.';
+      }
+    }
+
+    // Load admin email
+    async function loadAdminEmail() {
+      try {
+        const response = await fetch('http://localhost:3000/admin-email');
+        if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
+        const data = await response.json();
+        document.getElementById('adminEmail').value = data.email || '';
+        emailStatus.textContent = 'Admin email loaded.';
+      } catch (error) {
+        console.error('Error loading admin email:', error);
+        emailStatus.textContent = 'Failed to load admin email.';
+      }
+    }
+
+    // Handle FAQ form submission
+    faqForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const id = document.getElementById('faqId').value;
+      const question = document.getElementById('faqQuestion').value.trim();
+      const answer = document.getElementById('faqAnswer').value.trim();
+      if (!question || !answer) {
+        showNotification('Please enter both question and answer.');
+        return;
+      }
+      try {
+        const response = await fetch('/add-faq', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, question, answer })
+        });
+        const data = await response.json();
+        if (data.status === 'success') {
+          showNotification(id ? 'FAQ updated successfully.' : 'FAQ added successfully.');
+          faqStatus.textContent = id ? 'FAQ updated.' : 'FAQ added.';
+          document.getElementById('faqId').value = '';
+          document.getElementById('faqQuestion').value = '';
+          document.getElementById('faqAnswer').value = '';
+          loadFAQs();
+        } else {
+          showNotification('Failed to save FAQ: ' + data.message);
+          faqStatus.textContent = 'Failed to save FAQ.';
+        }
+      } catch (error) {
+        console.error('Error saving FAQ:', error);
+        showNotification('Failed to save FAQ.');
+        faqStatus.textContent = 'Failed to save FAQ.';
+      }
+    });
+
+    // Handle welcome message form submission
+    welcomeMessageForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const message = document.getElementById('welcomeMessage').value.trim();
+      if (!message) {
+        showNotification('Please enter a welcome message.');
+        return;
+      }
+      try {
+        const response = await fetch('/update-welcome-message', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message })
+        });
+        const data = await response.json();
+        if (data.status === 'success') {
+          showNotification('Welcome message updated successfully.');
+          welcomeStatus.textContent = 'Welcome message updated.';
+          socket.emit('welcome_message_updated');
+        } else {
+          showNotification('Failed to update welcome message: ' + data.message);
+          welcomeStatus.textContent = 'Failed to update welcome message.';
+        }
+      } catch (error) {
+        console.error('Error updating welcome message:', error);
+        showNotification('Failed to update welcome message.');
+        welcomeStatus.textContent = 'Failed to update welcome message.';
+      }
+    });
+
+    // Handle email form submission
+    emailForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('adminEmail').value.trim();
+      if (!email) {
+        showNotification('Please enter an email address.');
+        return;
+      }
+      try {
+        const response = await fetch('/update-admin-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email })
+        });
+        const data = await response.json();
+        if (data.status === 'success') {
+          showNotification('Admin email updated successfully.');
+          emailStatus.textContent = 'Admin email updated.';
+        } else {
+          showNotification('Failed to update admin email: ' + data.message);
+          emailStatus.textContent = 'Failed to update admin email.';
+        }
+      } catch (error) {
+        console.error('Error updating admin email:', error);
+        showNotification('Failed to update admin email.');
+        emailStatus.textContent = 'Failed to update admin email.';
+      }
+    });
+
+    // Handle FAQ source upload
+    faqUploadForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const pdfFile = document.getElementById('pdfFile').files[0];
+      const faqUrl = document.getElementById('faqUrl').value.trim();
+      if (!pdfFile && !faqUrl) {
+        showNotification('Please select a PDF file or enter a URL.');
+        return;
+      }
+      const formData = new FormData();
+      if (pdfFile) formData.append('pdf', pdfFile);
+      if (faqUrl) formData.append('url', faqUrl);
+      try {
+        uploadStatus.textContent = 'Processing...';
+        const response = await fetch('/upload-faq-source', {
+          method: 'POST',
+          body: formData
+        });
+        const data = await response.json();
+        if (data.status === 'success') {
+          showNotification('FAQ source processed successfully.');
+          uploadStatus.textContent = 'Processing successful!';
+          loadFAQs();
+          loadSources();
+        } else {
+          showNotification('Failed to process FAQ source: ' + data.message);
+          uploadStatus.textContent = 'Processing failed.';
+        }
+      } catch (error) {
+        console.error('Error processing FAQ source:', error);
+        showNotification('Failed to process FAQ source.');
+        uploadStatus.textContent = 'Processing failed.';
+      }
+    });
+
+    // Logout
+    document.getElementById('logout-btn').addEventListener('click', () => {
+      localStorage.removeItem('adminToken');
+      loginDiv.classList.remove('hidden');
+      dashboard.classList.add('hidden');
+      currentUserId = null;
+      userList.innerHTML = '';
+      messages.innerHTML = '';
+      liveFeed.innerHTML = '';
+      historyDiv.innerHTML = '';
+      pastChatUsers.innerHTML = '';
+      pastChatHistory.innerHTML = '';
+      document.getElementById('currentUserId').textContent = 'User';
+      showNotification('Logged out');
+    });
+
+    // Load past chats
+    async function loadPastChats() {
+      try {
+        const response = await fetch('/all_chat_users');
+        if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
+        const users = await response.json();
+        pastChatUsers.innerHTML = '';
+        if (users.length === 0) {
+          pastChatUsers.innerHTML = '<li class="p-2 text-gray-500">No past chats</li>';
+          return;
+        }
+        users.forEach(userId => {
+          const li = document.createElement('li');
+          li.className = 'p-2 bg-blue-100 rounded-lg cursor-pointer hover:bg-blue-200';
+          li.textContent = userId;
+          li.onclick = () => loadPastChatHistory(userId);
+          pastChatUsers.appendChild(li);
+        });
+      } catch (error) {
+        console.error('Error loading past chats:', error);
+        showNotification('Failed to load past chat users.');
+        pastChatUsers.innerHTML = '<li class="p-2 text-gray-500">Error loading users</li>';
+      }
+    }
+
+    // Load past chat history
+    async function loadPastChatHistory(userId) {
+      try {
+        const response = await fetch(`/chat_history/${userId}`);
+        if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
+        const history = await response.json();
+        pastChatHistory.innerHTML = '';
+        if (!history || history.length === 0) {
+          pastChatHistory.innerHTML = '<div class="p-2 text-gray-500">No chat history</div>';
+          return;
+        }
+        history.forEach(msg => {
+          const msgEl = document.createElement('div');
+          msgEl.className = `message ${msg.sender} ${msg.sender === 'user' ? 'text-right' : 'text-left'}`;
+          const bgClass = msg.sender === 'user' ? 'bg-blue-600 text-white' : 
+                          msg.sender === 'admin' ? 'admin-message text-black' : 
+                          msg.sender === 'system' ? 'system-message text-black' : 
+                          msg.sender === 'ai' ? 'bg-blue-200 text-black' : 
+                          'bg-blue-100 text-black';
+          msgEl.innerHTML = `
+            <div class="${bgClass} p-3 rounded-lg inline-block text-sm max-w-[80%]">${msg.message}</div>
+            <div class="timestamp">${msg.timestamp}</div>
+          `;
+          pastChatHistory.appendChild(msgEl);
+        });
+        pastChatHistory.scrollTop = pastChatHistory.scrollHeight;
+      } catch (error) {
+        console.error('Error loading past history:', error);
+        showNotification('Failed to load past chat history.');
+        pastChatHistory.innerHTML = '<div class="p-2 text-gray-500">Error loading history</div>';
+      }
+    }
+
+    // Socket.IO events
+    socket.on('connect', () => {
+      console.log('Admin connected to server');
+      if (!loginDiv.classList.contains('hidden')) return;
+      socket.emit('register_admin');
+      loadPastChats();
+      loadFAQs();
+      loadSources();
+      loadWelcomeMessage();
+      loadAdminEmail();
+    });
+
+    socket.on('connect_error', (error) => {
+      console.error('Connection error:', error);
+      showNotification('Connection lost. Please try again later.');
+    });
+
+    socket.on('active_users', (users) => {
+      userList.innerHTML = '';
+      if (users.length === 0) {
+        userList.innerHTML = '<li class="p-2 text-gray-500">No active users</li>';
+      } else {
+        users.forEach(userId => {
+          const li = document.createElement('li');
+          li.className = 'p-2 bg-blue-100 rounded-lg cursor-pointer hover:bg-blue-200';
+          li.textContent = `User: ${userId}`;
+          li.onclick = () => selectUser(userId);
+          userList.appendChild(li);
+        });
+      }
+    });
+
+    socket.on('refresh_admin_ui', () => {
+      showNotification('Admin UI refreshed.');
+      loadPastChats();
+      loadFAQs();
+      loadSources();
+    });
+
+    function selectUser(userId) {
+      currentUserId = userId;
+      document.getElementById('currentUserId').textContent = userId;
+      messages.innerHTML = '';
+      loadChatHistory(userId);
+    }
+
+    async function loadChatHistory(userId) {
+      try {
+        const response = await fetch(`/chat_history/${userId}`);
+        if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
+        const history = await response.json();
+        historyDiv.innerHTML = '';
+        messages.innerHTML = '';
+        if (!history || history.length === 0) {
+          historyDiv.innerHTML = '<div class="p-2 text-gray-500">No chat history</div>';
+          messages.innerHTML = '<div class="p-2 text-gray-500">No messages</div>';
+          return;
+        }
+        history.forEach(msg => {
+          const div = document.createElement('div');
+          div.className = 'p-2 bg-blue-100 rounded-lg text-sm';
+          div.textContent = `[${msg.timestamp}] ${msg.sender}: ${msg.message}`;
+          historyDiv.appendChild(div);
+
+          const msgEl = document.createElement('div');
+          msgEl.className = `message ${msg.sender} ${msg.sender === 'user' ? 'text-right' : 'text-left'}`;
+          const bgClass = msg.sender === 'user' ? 'bg-blue-600 text-white' : 
+                          msg.sender === 'admin' ? 'admin-message text-black' : 
+                          msg.sender === 'system' ? 'system-message text-black' : 
+                          msg.sender === 'ai' ? 'bg-blue-200 text-black' : 
+                          'bg-blue-100 text-black';
+          msgEl.innerHTML = `
+            <div class="${bgClass} p-3 rounded-lg inline-block text-sm max-w-[80%]">${msg.message}</div>
+            <div class="timestamp">${msg.timestamp}</div>
+          `;
+          messages.appendChild(msgEl);
+        });
+        messages.scrollTop = messages.scrollHeight;
+      } catch (error) {
+        console.error('Error loading chat history:', error);
+        showNotification('Failed to load chat history.');
+        historyDiv.innerHTML = '<div class="p-2 text-gray-500">Error loading history</div>';
+        messages.innerHTML = '<div class="p-2 text-gray-500">Error loading messages</div>';
+      }
+    }
+
+    socket.on('live_messages', (data) => {
+      const msgEl = document.createElement('div');
+      msgEl.className = `message ${data.sender} ${data.sender === 'user' ? 'text-right' : 'text-left'}`;
+      const bgClass = data.sender === 'user' ? 'bg-blue-600 text-white' : 
+                      data.sender === 'admin' ? 'admin-message text-black' : 
+                      data.sender === 'system' ? 'system-message text-black' : 
+                      data.sender === 'ai' ? 'bg-blue-200 text-black' : 
+                      'bg-blue-100 text-black';
+      msgEl.innerHTML = `
+        <div class="text-xs text-gray-500">[${data.userId}]</div>
+        <div class="${bgClass} p-3 rounded-lg inline-block text-sm max-w-[80%]">${data.message}</div>
+        <div class="timestamp">${data.timestamp}</div>
+      `;
+      liveFeed.appendChild(msgEl);
+      liveFeed.scrollTop = liveFeed.scrollHeight;
+    });
+
+    socket.on('new_chat', (data) => {
+      showNotification(`New chat started by user ${data.userId}`);
+      notificationSound.play().catch(error => console.error('Audio play error:', error));
+      const existingLi = Array.from(userList.children).find(el => el.textContent.includes(data.userId));
+      if (existingLi) {
+        existingLi.classList.add('new-user');
+        setTimeout(() => existingLi.classList.remove('new-user'), 6000);
+      }
+    });
+
+    socket.on('chat_transferred', (data) => {
+      showNotification(`Chat for user ${data.userId} transferred to admin ${data.adminSocketId}`);
+      notificationSound.play().catch(error => console.error('Audio play error:', error));
+    });
+
+    socket.on('faq_updated', () => {
+      loadFAQs();
+      loadSources();
+      showNotification('FAQs updated.');
+    });
+
+    socket.on('source_updated', () => {
+      loadSources();
+      showNotification('FAQ sources updated.');
+    });
+
+    takeoverBtn.addEventListener('click', () => {
+      if (!currentUserId) {
+        showNotification('Please select a user first.');
+        return;
+      }
+      socket.emit('admin_takeover', { userId: currentUserId });
+      showNotification(`Took over chat for user ${currentUserId}`);
+    });
+
+    chatForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const message = adminInput.value.trim();
+      if (!message) {
+        showNotification('Please enter a message.');
+        return;
+      }
+      if (!currentUserId) {
+        showNotification('Please select a user first.');
+        return;
+      }
+      socket.emit('admin_message', { userId: currentUserId, message });
+      adminInput.value = '';
+    });
+
+    socket.on('message', (data) => {
+      if (data.userId === currentUserId) {
+        const msgEl = document.createElement('div');
+        msgEl.className = `message ${data.sender} ${data.sender === 'user' ? 'text-right' : 'text-left'}`;
+        const bgClass = data.sender === 'user' ? 'bg-blue-600 text-white' : 
+                        data.sender === 'admin' ? 'admin-message text-black' : 
+                        data.sender === 'system' ? 'system-message text-black' : 
+                        data.sender === 'ai' ? 'bg-blue-200 text-black' : 
+                        'bg-blue-100 text-black';
+        msgEl.innerHTML = `
+          <div class="${bgClass} p-3 rounded-lg inline-block text-sm max-w-[80%]">${data.message}</div>
+          <div class="timestamp">${data.timestamp}</div>
+        `;
+        messages.appendChild(msgEl);
+        messages.scrollTop = messages.scrollHeight;
+      } else {
+        showNotification(`New message from ${data.userId}`);
+      }
+    });
+
+    socket.on('chat_ended', (data) => {
+      if (data.userId === currentUserId) {
+        messages.innerHTML = '';
+        document.getElementById('currentUserId').textContent = 'User';
+        currentUserId = null;
+      }
+      showNotification(`Chat ended for user ${data.userId}`);
+      loadPastChats();
+    });
+
+    socket.on('human_request', (data) => {
+      showNotification(`User ${data.userId} requested human assistance.`);
+      notificationSound.play().catch(error => console.error('Audio play error:', error));
+      if (data.userId === currentUserId) {
+        const msgEl = document.createElement('div');
+        msgEl.className = 'message admin text-left';
+        msgEl.innerHTML = `
+          <div class="admin-message p-3 text-black rounded-lg inline-block text-sm max-w-[80%]">User requested human assistance.</div>
+          <div class="timestamp">${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}</div>
+        `;
+        messages.appendChild(msgEl);
+        messages.scrollTop = messages.scrollHeight;
+      }
+    });
+
+    socket.on('chatbot_position', (data) => {
+      positionSelect.value = data.position;
+      positionX.value = data.x;
+      positionY.value = data.y;
+      currentPosition.textContent = `Current: ${data.position.replace('-', ' ').replace(/\b\w/g, c => c.toUpperCase())} (X: ${data.x}, Y: ${data.y})`;
+    });
+
+    socket.on('toggle_position', (data) => {
+      togglePositionSelect.value = data.position;
+      togglePositionX.value = data.x;
+      togglePositionY.value = data.y;
+      currentTogglePosition.textContent = `Current: ${data.position.replace('-', ' ').replace(/\b\w/g, c => c.toUpperCase())} (X: ${data.x}, Y: ${data.y})`;
+    });
+
+    positionForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const position = positionSelect.value;
+      const x = positionX.value || '20px';
+      const y = positionY.value || '90px';
+      socket.emit('update_chatbot_position', { position, x, y });
+      showNotification(`Chatbot position set to ${position.replace('-', ' ')}`);
+    });
+
+    togglePositionForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const position = togglePositionSelect.value;
+      const x = togglePositionX.value || '20px';
+      const y = togglePositionY.value || '20px';
+      socket.emit('update_toggle_position', { position, x, y });
+      showNotification(`Toggle position set to ${position.replace('-', ' ')}`);
+    });
+
+    // Auto-login check
+    window.addEventListener('load', async () => {
+      const token = localStorage.getItem('adminToken');
+      if (token) {
+        try {
+          const response = await fetch('/admin/verify-token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token })
+          });
+          const data = await response.json();
+          if (data.status === 'success') {
+            loginDiv.classList.add('hidden');
+            dashboard.classList.remove('hidden');
+            socket.emit('register_admin');
+            await loadPastChats();
+            await loadFAQs();
+            await loadSources();
+            await loadWelcomeMessage();
+            await loadAdminEmail();
+            showNotification('Auto-login successful.');
+          } else {
+            localStorage.removeItem('adminToken');
+            showNotification('Session expired. Please log in again.');
+          }
+        } catch (error) {
+          console.error('Token verification error:', error);
+          showNotification('Failed to verify session. Please log in.');
+        }
+      }
+    });
+  </script>
+</body>
+</html>
