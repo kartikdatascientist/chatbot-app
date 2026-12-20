@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const http = require('http');
 const socketIo = require('socket.io');
@@ -25,7 +26,7 @@ const app = express();
 const server = http.createServer(app);
 const io = socketIo(server, { pingTimeout: 60000, pingInterval: 25000 });
 
-const requiredEnv = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'ADMIN_EMAIL', 'TOGETHER_API_KEY'];
+const requiredEnv = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'ADMIN_EMAIL', 'ADMIN_PASSWORD', 'TOGETHER_API_KEY'];
 requiredEnv.forEach(key => {
   if (!process.env[key]) {
     console.error(`Missing environment variable: ${key}`);
@@ -34,6 +35,9 @@ requiredEnv.forEach(key => {
 });
 
 const together = new Together({ apiKey: process.env.TOGETHER_API_KEY });
+
+// New random login token each time the server starts
+const adminToken = crypto.randomBytes(32).toString('hex');
 
 const activeUsers = new Set();
 const chatHistory = new Map();
@@ -502,8 +506,8 @@ app.post('/admin/login', (req, res) => {
   try {
     const { username, password } = req.body;
     console.log('Login attempt:', { username });
-    if (username === 'admin' && password === 'admin123') {
-      res.json({ status: 'success', token: 'dummy-token' });
+    if (username === 'admin' && password === process.env.ADMIN_PASSWORD) {
+      res.json({ status: 'success', token: adminToken });
     } else {
       res.status(401).json({ status: 'error', message: 'Invalid credentials' });
     }
@@ -516,7 +520,7 @@ app.post('/admin/login', (req, res) => {
 app.post('/admin/verify-token', (req, res) => {
   try {
     const { token } = req.body;
-    if (token === 'dummy-token') {
+    if (token === adminToken) {
       res.json({ status: 'success' });
     } else {
       res.status(401).json({ status: 'error', message: 'Invalid token' });
